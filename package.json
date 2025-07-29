@@ -1,0 +1,30 @@
+{
+  "name": "mongodb-multitenant",
+  "version": "1.0.0",
+  "scripts": {
+    "test": "npx jest --runInBand --detectOpenHandles",
+    "build": "npx tsc"
+  },
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "description": "Multi-tenant MongoDB connection manager for Node.js/NestJS.",
+  "author": "Proseia",
+  "license": "MPL-2.0",
+  "dependencies": {
+    "@nestjs/common": "^11.1.5",
+    "@nestjs/core": "^11.1.5",
+    "dotenv": "^17.2.1",
+    "mongodb": "^6.18.0"
+  },
+  "devDependencies": {
+    "@types/jest": "^30.0.0",
+    "jest": "^30.0.5",
+    "mongodb-memory-server": "^10.1.4",
+    "ts-jest": "^29.4.0",
+    "ts-node": "^10.9.2",
+    "typescript": "^5.8.3"
+  },
+  "files": [
+    "dist"
+  ]
+}
