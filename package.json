@@ -1,6 +1,6 @@
 {
   "name": "mongodb-multitenant",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "scripts": {
     "test": "npx jest --runInBand --detectOpenHandles",
     "build": "npx tsc"
