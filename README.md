@@ -1,4 +1,4 @@
-# mongodb-multitenant
+# @proseia-app/mongodb-multitenant
 
 Multi-tenant MongoDB access for Node.js and NestJS: one database per company
 (`companyId`), served by **a single shared `MongoClient` per process**.
@@ -6,7 +6,7 @@ Multi-tenant MongoDB access for Node.js and NestJS: one database per company
 ## Installation
 
 ```sh
-npm install mongodb-multitenant
+npm install @proseia-app/mongodb-multitenant
 ```
 
 ## How it works (2.x)
@@ -86,7 +86,7 @@ shared by every process of every API.
 ## Basic Usage (Node.js)
 
 ```typescript
-import { MongoService } from "mongodb-multitenant";
+import { MongoService } from "@proseia-app/mongodb-multitenant";
 
 const mongoService = new MongoService({
   mongoUrl: "mongodb://localhost:27017", // required
@@ -139,7 +139,7 @@ All of them extend `MongoServiceError`.
 
 ```typescript
 import { Module } from "@nestjs/common";
-import { NestMongoModule } from "mongodb-multitenant";
+import { NestMongoModule } from "@proseia-app/mongodb-multitenant";
 
 @Module({
   imports: [
@@ -156,7 +156,7 @@ Inject `MongoService` into your providers:
 
 ```typescript
 import { Injectable } from "@nestjs/common";
-import { MongoService } from "mongodb-multitenant";
+import { MongoService } from "@proseia-app/mongodb-multitenant";
 
 @Injectable()
 export class UserService {

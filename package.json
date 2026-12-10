@@ -1,6 +1,6 @@
 {
-  "name": "mongodb-multitenant",
-  "version": "2.0.0",
+  "name": "@proseia-app/mongodb-multitenant",
+  "version": "2.0.0-rc.1",
   "scripts": {
     "test": "npx jest --runInBand --detectOpenHandles",
     "build": "npx tsc",
@@ -29,5 +29,9 @@
   },
   "files": [
     "dist"
-  ]
+  ],
+  "publishConfig": {
+    "registry": "http://18.231.63.133:4873",
+    "access": "restricted"
+  }
 }
