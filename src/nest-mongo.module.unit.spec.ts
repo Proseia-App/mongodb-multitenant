@@ -15,7 +15,7 @@ jest.mock("mongodb", () => ({
 }));
 
 import "reflect-metadata";
-import { Injectable, Module } from "@nestjs/common";
+import { BeforeApplicationShutdown, Injectable, Module } from "@nestjs/common";
 import { Test } from "@nestjs/testing";
 import { FakeMongoClient } from "./test-utils/fake-mongodb";
 import { MongoService, NestMongoModule } from "./index";
@@ -79,6 +79,56 @@ describe("NestMongoModule (shutdown)", () => {
     expect(closeSpy).toHaveBeenCalledTimes(3);
     expect(FakeMongoClient.totals()).toEqual({ constructed: 1, connects: 1, closes: 1 });
     expect(sharedClientCount()).toBe(0);
+  });
+
+  it("fecha em onApplicationShutdown: requisição em andamento antes de os servidores pararem funciona e não deixa cliente aberto", async () => {
+    const closeSpy = jest.spyOn(MongoService.prototype, "closeAllConnections");
+    const events: string[] = [];
+
+    @Injectable()
+    class InFlightWork implements BeforeApplicationShutdown {
+      constructor(readonly mongo: MongoService) {}
+      async beforeApplicationShutdown() {
+        // Ordem do app.close() no Nest: onModuleDestroy -> beforeApplicationShutdown
+        // -> dispose() (para HTTP/WS/microservices) -> onApplicationShutdown.
+        // Uma requisição atendida aqui ainda está "em andamento": os servidores
+        // não pararam. O cliente precisa continuar aberto.
+        events.push(`closeAllConnections chamado antes: ${closeSpy.mock.calls.length}`);
+        const col: any = await this.mongo.getCompanyDb("emp_inflight", "c");
+        events.push(`consulta ok: ${col.dbName}`);
+      }
+    }
+
+    @Module({ providers: [InFlightWork] })
+    class Feature {}
+
+    const moduleRef = await Test.createTestingModule({
+      imports: [NestMongoModule.forRoot(options), Feature],
+    }).compile();
+
+    await moduleRef.get(MongoService).getCompanyDb("e", "c");
+    await moduleRef.close();
+
+    expect(events).toEqual([
+      "closeAllConnections chamado antes: 0",
+      "consulta ok: emp_inflight",
+    ]);
+    expect(closeSpy).toHaveBeenCalledTimes(1);
+    expect(FakeMongoClient.totals()).toEqual({ constructed: 1, connects: 1, closes: 1 });
+    expect(sharedClientCount()).toBe(0);
+  });
+
+  it("onModuleDestroy não fecha mais o cliente; onApplicationShutdown fecha", async () => {
+    const moduleRef = await Test.createTestingModule({
+      imports: [NestMongoModule.forRoot(options)],
+    }).compile();
+    await moduleRef.get(MongoService).getCompanyDb("e", "c");
+    const mod = moduleRef.get(NestMongoModule);
+    expect((mod as any).onModuleDestroy).toBeUndefined();
+    await mod.onApplicationShutdown();
+    expect(FakeMongoClient.totals().closes).toBe(1);
+    await moduleRef.close();
+    expect(FakeMongoClient.totals().closes).toBe(1);
   });
 
   it("shutdown sem uso prévio não cria nem fecha cliente", async () => {

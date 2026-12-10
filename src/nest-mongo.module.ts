@@ -15,7 +15,7 @@ import {
   Global,
   DynamicModule,
   Inject,
-  OnModuleDestroy,
+  OnApplicationShutdown,
 } from "@nestjs/common";
 import { MongoService, MongoServiceOptions } from "./mongo.service";
 
@@ -24,10 +24,14 @@ import { MongoService, MongoServiceOptions } from "./mongo.service";
  * a mesma mongoUrl + opções compartilham UM MongoClient no processo.
  * No shutdown (`app.close()` / sinais com `app.enableShutdownHooks()`), cada
  * instância do módulo libera seu MongoService; o cliente fecha quando o último sai.
+ *
+ * O fechamento fica em `onApplicationShutdown`, que o Nest executa DEPOIS de
+ * parar os servidores HTTP/WebSocket/microservices (`onModuleDestroy` roda antes,
+ * com requisições ainda em andamento).
  */
 @Global()
 @Module({})
-export class NestMongoModule implements OnModuleDestroy {
+export class NestMongoModule implements OnApplicationShutdown {
   // Token explícito: não depende de emitDecoratorMetadata no consumidor.
   constructor(
     @Inject(MongoService) private readonly mongoService: MongoService
@@ -46,7 +50,7 @@ export class NestMongoModule implements OnModuleDestroy {
     };
   }
 
-  async onModuleDestroy(): Promise<void> {
+  async onApplicationShutdown(): Promise<void> {
     await this.mongoService?.closeAllConnections();
   }
 }
