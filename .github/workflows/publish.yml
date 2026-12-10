@@ -1,0 +1,100 @@
+name: Publish @proseia-app/mongodb-multitenant
+
+on:
+  push:
+    branches:
+      - Test
+      - Homolog
+      - Prod
+
+jobs:
+  publish-test:
+    if: github.ref_name == 'Test'
+    runs-on: self-hosted-test
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci
+      - run: npm test
+      - name: Set prerelease version
+        env:
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          BASE=$(node -p "require('./package.json').version.split('-')[0]")
+          SHORT_SHA=$(echo "$COMMIT_SHA" | cut -c1-7)
+          npm version "${BASE}-test.${SHORT_SHA}" --no-git-tag-version
+      - name: Publish to Verdaccio
+        run: |
+          printf '@proseia-app:registry=http://18.231.63.133:4873\n//18.231.63.133:4873/:_authToken=${VERDACCIO_TOKEN}\n' > .npmrc
+          npm publish --tag test --registry=http://18.231.63.133:4873 2>&1 | tee /tmp/npm_publish.log
+          EXIT=${PIPESTATUS[0]}
+          if [ $EXIT -ne 0 ]; then
+            if grep -qE "already exists|previously published|already present|E409" /tmp/npm_publish.log; then
+              echo "::warning::Versão já publicada, ignorando"
+            else
+              echo "Publish falhou (exit $EXIT)"
+              exit $EXIT
+            fi
+          fi
+        env:
+          VERDACCIO_TOKEN: ${{ secrets.VERDACCIO_TOKEN }}
+
+  publish-homolog:
+    if: github.ref_name == 'Homolog'
+    runs-on: self-hosted-homolog
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci
+      - run: npm test
+      - name: Set prerelease version
+        env:
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          BASE=$(node -p "require('./package.json').version.split('-')[0]")
+          SHORT_SHA=$(echo "$COMMIT_SHA" | cut -c1-7)
+          npm version "${BASE}-rc.${SHORT_SHA}" --no-git-tag-version
+      - name: Publish to Verdaccio
+        run: |
+          printf '@proseia-app:registry=http://18.231.63.133:4873\n//18.231.63.133:4873/:_authToken=${VERDACCIO_TOKEN}\n' > .npmrc
+          npm publish --tag homolog --registry=http://18.231.63.133:4873 2>&1 | tee /tmp/npm_publish.log
+          EXIT=${PIPESTATUS[0]}
+          if [ $EXIT -ne 0 ]; then
+            if grep -qE "already exists|previously published|already present|E409" /tmp/npm_publish.log; then
+              echo "::warning::Versão já publicada, ignorando"
+            else
+              echo "Publish falhou (exit $EXIT)"
+              exit $EXIT
+            fi
+          fi
+        env:
+          VERDACCIO_TOKEN: ${{ secrets.VERDACCIO_TOKEN }}
+
+  publish-prod:
+    if: github.ref_name == 'Prod'
+    runs-on: self-hosted-prod
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci
+      - run: npm test
+      - name: Publish to Verdaccio
+        run: |
+          printf '@proseia-app:registry=http://18.231.63.133:4873\n//18.231.63.133:4873/:_authToken=${VERDACCIO_TOKEN}\n' > .npmrc
+          # Prod publica a versão exata do package.json (ex.: 2.0.0). Se ela já existir,
+          # o job falha de propósito: suba a versão no package.json em vez de sobrescrever.
+          npm publish --tag latest --registry=http://18.231.63.133:4873
+        env:
+          VERDACCIO_TOKEN: ${{ secrets.VERDACCIO_TOKEN }}

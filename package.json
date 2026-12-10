@@ -1,6 +1,6 @@
 {
   "name": "@proseia-app/mongodb-multitenant",
-  "version": "2.0.0-rc.1",
+  "version": "2.0.0",
   "scripts": {
     "test": "npx jest --runInBand --detectOpenHandles",
     "build": "npx tsc",
