@@ -1,6 +1,6 @@
 import { Module, Global, DynamicModule, OnModuleDestroy } from "@nestjs/common";
 import { ModuleRef } from "@nestjs/core";
-import { MongoService, MongoServiceOptions } from "./index";
+import { MongoService, MongoServiceOptions } from "./mongo.service";
 
 @Global()
 @Module({})
