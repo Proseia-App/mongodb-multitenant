@@ -176,12 +176,6 @@ describe("MongoService (cliente único compartilhado)", () => {
     ["espaço", "a b"],
     ["aspas", 'a"b'],
     ["cifrão", "a$b"],
-    ["asterisco", "a*b"],
-    ["menor", "a<b"],
-    ["maior", "a>b"],
-    ["dois-pontos", "a:b"],
-    ["pipe", "a|b"],
-    ["interrogação", "a?b"],
     ["NUL", "a\u0000b"],
     ["64 caracteres", "a".repeat(64)],
     ["não-string", 123 as unknown as string],
@@ -195,10 +189,16 @@ describe("MongoService (cliente único compartilhado)", () => {
     expect(FakeMongoClient.totals().constructed).toBe(0);
   });
 
-  it("aceita companyId com 63 caracteres, hífen e underscore", async () => {
+  it("aceita companyId com 63 caracteres, hífen, underscore e os caracteres restritos só no Windows", async () => {
     const s = make();
-    await expect(s.getCompanyDb("a".repeat(63), "c")).resolves.toBeDefined();
-    await expect(s.getCompanyDb("empresa-01_x", "c")).resolves.toBeDefined();
+    for (const id of ["a".repeat(63), "empresa-01_x", "a*b", "a<b", "a>b", "a:b", "a|b", "a?b"]) {
+      await expect(s.getCompanyDb(id, "c")).resolves.toBeDefined();
+    }
+  });
+
+  it("rejeita companyId com mais de 63 bytes UTF-8 mesmo com menos de 63 caracteres", async () => {
+    const s = make();
+    await expect(s.getCompanyDb("é".repeat(32), "c")).rejects.toBeInstanceOf(MongoArgumentError);
   });
 
   it("rejeita collectionName vazio ou não-string", async () => {
@@ -266,14 +266,62 @@ describe("MongoService (cliente único compartilhado)", () => {
     expect(FakeMongoClient.totals()).toEqual({ constructed: 2, connects: 2, closes: 1 });
   });
 
-  it("close durante connect em andamento fecha o cliente quando o connect termina", async () => {
+  it("close durante connect: a chamada pendente rejeita com MongoConnectionError e o cliente é fechado", async () => {
     FakeMongoClient.connectDelayMs = 20;
     const s = make();
     const pending = s.getCompanyDb("e", "c");
     await new Promise((r) => setImmediate(r));
     await s.closeAllConnections();
-    await pending.catch(() => undefined);
+    const err = await pending.catch((e) => e);
+    expect(err).toBeInstanceOf(MongoConnectionError);
+    expect(err.message).toMatch(/fechado durante a conexão/);
+    expect(FakeMongoClient.totals()).toEqual({ constructed: 1, connects: 1, closes: 1 });
+    expect(sharedClientCount()).toBe(0);
+  });
+
+  it("chamada iniciada enquanto o cliente está fechando recebe um cliente novo", async () => {
+    FakeMongoClient.closeDelayMs = 20;
+    const a = make();
+    const b = make();
+    await a.getCompanyDb("e", "c");
+    const old = FakeMongoClient.instances[0];
+
+    const closing = a.closeAllConnections();
+    await new Promise((r) => setImmediate(r));
+    expect(old.closeCalls).toBe(1);
+    expect(old.connected).toBe(true); // close ainda em andamento
+    expect(sharedClientCount()).toBe(0);
+
+    const col: any = await b.getCompanyDb("e2", "c");
+    expect(col.dbName).toBe("e2");
+    expect(FakeMongoClient.instances).toHaveLength(2);
+    expect(FakeMongoClient.instances[1]).not.toBe(old);
+    expect(FakeMongoClient.instances[1].connected).toBe(true);
+    await closing;
+    expect(old.connected).toBe(false);
+    expect(FakeMongoClient.instances[1].closeCalls).toBe(0);
+  });
+
+  it("closeAllConnections concorrentes liberam uma única vez e nunca lançam", async () => {
+    const a = make();
+    const b = make();
+    await a.getCompanyDb("e", "c");
+    await b.getCompanyDb("e", "c");
+    await Promise.all([a.closeAllConnections(), a.closeAllConnections()]);
+    expect(FakeMongoClient.totals().closes).toBe(0); // b ainda segura o cliente
+    await b.closeAllConnections();
     expect(FakeMongoClient.totals().closes).toBe(1);
+  });
+
+  it("closeAllConnections não lança se client.close falhar", async () => {
+    const error = jest.fn();
+    const s = make({ logger: { log: () => {}, error } });
+    await s.getCompanyDb("e", "c");
+    FakeMongoClient.instances[0].close = async () => {
+      throw new Error("close falhou");
+    };
+    await expect(s.closeAllConnections()).resolves.toBeUndefined();
+    expect(error).toHaveBeenCalledTimes(1);
     expect(sharedClientCount()).toBe(0);
   });
 
@@ -281,16 +329,86 @@ describe("MongoService (cliente único compartilhado)", () => {
     expect(() => new MongoService({} as any)).toThrow(MongoArgumentError);
   });
 
-  it("não deixa timers ativos (sem setInterval de limpeza)", async () => {
-    const timeoutsBefore = process
-      .getActiveResourcesInfo()
-      .filter((r) => r === "Timeout").length;
-    const s = make({ maxConnections: 3, connectionTimeoutMs: 1000 });
-    await s.getCompanyDb("e", "c");
-    const timeoutsAfter = process
-      .getActiveResourcesInfo()
-      .filter((r) => r === "Timeout").length;
-    expect(timeoutsAfter).toBe(timeoutsBefore);
+  it("não agenda timers ao construir, usar e fechar (sem setInterval de limpeza)", async () => {
+    jest.useFakeTimers();
+    try {
+      const s = make({ maxConnections: 3, connectionTimeoutMs: 1000 });
+      expect(jest.getTimerCount()).toBe(0);
+      await s.getCompanyDb("e", "c");
+      await s.withConnection("e2", "c", async () => 1);
+      expect(jest.getTimerCount()).toBe(0);
+      await s.closeAllConnections();
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+});
+
+describe("chave do registro (opções não-JSON)", () => {
+  const services: MongoService[] = [];
+  const make = (mongoClientOptions: Record<string, unknown>) => {
+    const s = new MongoService({
+      mongoUrl: URL,
+      logger: silentLogger,
+      mongoClientOptions: mongoClientOptions as any,
+    });
+    services.push(s);
+    return s;
+  };
+  const useAll = (...ss: MongoService[]) => Promise.all(ss.map((s) => s.getCompanyDb("e", "c")));
+
+  beforeEach(() => FakeMongoClient.reset());
+  afterEach(async () => {
+    await Promise.all(services.splice(0).map((s) => s.closeAllConnections()));
+    expect(sharedClientCount()).toBe(0);
+  });
+
+  it("valor undefined em mongoClientOptions mantém o padrão e a mesma chave de quem não passou", async () => {
+    const a = make({ maxPoolSize: undefined, appName: undefined });
+    const b = make({});
+    await useAll(a, b);
+    expect(FakeMongoClient.totals().constructed).toBe(1);
+    expect(FakeMongoClient.instances[0].options.maxPoolSize).toBe(20);
+    expect(FakeMongoClient.instances[0].options).not.toHaveProperty("appName");
+  });
+
+  it("funções: mesma referência compartilha, referências diferentes separam", async () => {
+    const fn = () => undefined;
+    const a = make({ monitorCommands: true, checkServerIdentity: fn });
+    const b = make({ checkServerIdentity: fn, monitorCommands: true });
+    const c = make({ monitorCommands: true, checkServerIdentity: () => undefined });
+    await useAll(a, b, c);
+    expect(FakeMongoClient.totals().constructed).toBe(2);
+  });
+
+  it("instâncias de classe: comparadas por identidade", async () => {
+    const buf = Buffer.from("ca");
+    const a = make({ ca: buf });
+    const b = make({ ca: buf });
+    const c = make({ ca: Buffer.from("ca") });
+    const d = make({ secureContext: new (class Ctx {})() });
+    await useAll(a, b, c, d);
+    expect(FakeMongoClient.totals().constructed).toBe(3);
+  });
+
+  it("referência circular não estoura a pilha e é determinística", async () => {
+    const circular: Record<string, unknown> = { level: 1 };
+    circular.self = circular;
+    const a = make({ driverInfo: circular });
+    const b = make({ driverInfo: circular });
+    const c = make({ driverInfo: { level: 1, nested: [circular, circular] } });
+    await useAll(a, b, c);
+    expect(FakeMongoClient.totals().constructed).toBe(2);
+  });
+
+  it("símbolos, bigint e NaN não quebram a chave", async () => {
+    const sym = Symbol("x");
+    const a = make({ x: sym, y: 10n, z: NaN });
+    const b = make({ x: sym, y: 10n, z: NaN });
+    const c = make({ x: Symbol("x"), y: 10n, z: NaN });
+    await useAll(a, b, c);
+    expect(FakeMongoClient.totals().constructed).toBe(2);
   });
 });
 

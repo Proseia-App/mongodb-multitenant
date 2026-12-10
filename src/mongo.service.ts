@@ -74,35 +74,15 @@ interface SharedClientEntry {
   refCount: number;
   client?: MongoClient;
   connecting?: Promise<MongoClient>;
+  /** true quando o último detentor liberou a entrada (cliente fechado/fechando). */
+  closed: boolean;
 }
 
 const sharedClients = new Map<string, SharedClientEntry>();
 
 const objectIds = new WeakMap<object, number>();
+const symbolIds = new Map<symbol, number>();
 let nextObjectId = 1;
-
-/** Serialização estável (chaves ordenadas) para montar a chave do registro. */
-function stableStringify(value: unknown): string {
-  if (value === undefined) return "undefined";
-  if (value === null || typeof value !== "object") {
-    if (typeof value === "function") return `fn#${identityOf(value)}`;
-    if (typeof value === "bigint") return `${value}n`;
-    return JSON.stringify(value) ?? String(value);
-  }
-  if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;
-  const proto = Object.getPrototypeOf(value);
-  if (proto !== Object.prototype && proto !== null) {
-    // Instâncias (Buffer, SecureContext, etc.): identidade do objeto.
-    return `obj#${identityOf(value)}`;
-  }
-  const keys = Object.keys(value as object).sort();
-  return `{${keys
-    .map(
-      (k) =>
-        `${JSON.stringify(k)}:${stableStringify((value as Record<string, unknown>)[k])}`
-    )
-    .join(",")}}`;
-}
 
 function identityOf(value: object): number {
   let id = objectIds.get(value);
@@ -113,6 +93,69 @@ function identityOf(value: object): number {
   return id;
 }
 
+function symbolIdentityOf(value: symbol): number {
+  let id = symbolIds.get(value);
+  if (id === undefined) {
+    id = nextObjectId++;
+    symbolIds.set(value, id);
+  }
+  return id;
+}
+
+/**
+ * Serialização estável e segura para montar a chave do registro:
+ * - objetos simples e arrays: por valor, com chaves ordenadas; chaves com
+ *   valor `undefined` são ignoradas (como no JSON);
+ * - funções, símbolos e instâncias de classe (Buffer, SecureContext, Date, Map…):
+ *   por identidade do objeto (o mesmo objeto => mesma chave);
+ * - referências circulares: por identidade (nunca estoura a pilha).
+ */
+function stableStringify(value: unknown, ancestors: object[] = []): string {
+  switch (typeof value) {
+    case "undefined":
+      return "undefined";
+    case "function":
+      return `fn#${identityOf(value)}`;
+    case "symbol":
+      return `sym#${symbolIdentityOf(value)}`;
+    case "bigint":
+      return `${value}n`;
+    case "number":
+      return Number.isNaN(value) ? "NaN" : String(value);
+    case "string":
+    case "boolean":
+      return JSON.stringify(value);
+  }
+  if (value === null) return "null";
+  const obj = value as object;
+  if (ancestors.includes(obj)) return `circ#${identityOf(obj)}`;
+  const nextAncestors = [...ancestors, obj];
+  if (Array.isArray(obj)) {
+    return `[${obj.map((v) => stableStringify(v, nextAncestors)).join(",")}]`;
+  }
+  const proto = Object.getPrototypeOf(obj);
+  if (proto !== Object.prototype && proto !== null) {
+    return `obj#${identityOf(obj)}`;
+  }
+  const record = obj as Record<string, unknown>;
+  const keys = Object.keys(record)
+    .filter((k) => record[k] !== undefined)
+    .sort();
+  return `{${keys
+    .map((k) => `${JSON.stringify(k)}:${stableStringify(record[k], nextAncestors)}`)
+    .join(",")}}`;
+}
+
+/** Remove chaves com valor `undefined` (para não apagar os padrões no merge). */
+function withoutUndefined<T extends object>(options: T | undefined): Partial<T> {
+  const result: Partial<T> = {};
+  if (!options) return result;
+  for (const [k, v] of Object.entries(options)) {
+    if (v !== undefined) (result as Record<string, unknown>)[k] = v;
+  }
+  return result;
+}
+
 function acquireSharedClient(
   mongoUrl: string,
   options: MongoClientOptions
@@ -120,7 +163,7 @@ function acquireSharedClient(
   const key = `${mongoUrl}\u0000${stableStringify(options)}`;
   let entry = sharedClients.get(key);
   if (!entry) {
-    entry = { key, mongoUrl, options, refCount: 0 };
+    entry = { key, mongoUrl, options, refCount: 0, closed: false };
     sharedClients.set(key, entry);
   }
   entry.refCount++;
@@ -166,7 +209,8 @@ function getConnectedClient(entry: SharedClientEntry): Promise<MongoClient> {
 
 async function releaseSharedClient(entry: SharedClientEntry): Promise<void> {
   entry.refCount = Math.max(0, entry.refCount - 1);
-  if (entry.refCount > 0) return;
+  if (entry.refCount > 0 || entry.closed) return;
+  entry.closed = true;
   if (sharedClients.get(entry.key) === entry) sharedClients.delete(entry.key);
 
   let client = entry.client;
@@ -190,8 +234,10 @@ export function sharedClientCount(): number {
 /* Validação                                                                  */
 /* ------------------------------------------------------------------------- */
 
-// Caracteres proibidos em nomes de database do MongoDB (Windows + Unix) e NUL.
-const INVALID_DB_NAME_CHARS = /[\/\\. "$*<>:|?\u0000]/;
+// Caracteres proibidos em nomes de database do MongoDB em servidores Linux/Atlas
+// (/, \, ., espaço, ", $) e NUL. As restrições extras do mongod no Windows
+// (* < > : | ?) não são aplicadas.
+const INVALID_DB_NAME_CHARS = /[\/\\. "$\u0000]/;
 const MAX_DB_NAME_LENGTH = 63;
 
 function assertValidCompanyId(companyId: unknown): asserts companyId is string {
@@ -245,7 +291,7 @@ export class MongoService {
     this.mongoUrl = options.mongoUrl;
     this.mongoClientOptions = {
       ...DEFAULT_MONGO_CLIENT_OPTIONS,
-      ...(options.mongoClientOptions || {}),
+      ...withoutUndefined(options.mongoClientOptions),
     };
     this.logger = options.logger || console;
 
@@ -334,13 +380,23 @@ export class MongoService {
     if (!this.entry) {
       this.entry = acquireSharedClient(this.mongoUrl, this.mongoClientOptions);
     }
+    const entry = this.entry;
+    let client: MongoClient;
     try {
-      return await getConnectedClient(this.entry);
+      client = await getConnectedClient(entry);
     } catch (err) {
       throw new MongoConnectionError(
         `Erro ao conectar no banco da empresa: ${(err as Error)?.message ?? String(err)}`,
         { cause: err }
       );
     }
+    if (entry.closed) {
+      // closeAllConnections() rodou enquanto esta chamada aguardava o connect:
+      // não entrega um cliente fechado (o driver o reabriria sem ninguém fechar).
+      throw new MongoConnectionError(
+        "Erro ao conectar no banco da empresa: MongoService foi fechado durante a conexão"
+      );
+    }
+    return client;
   }
 }

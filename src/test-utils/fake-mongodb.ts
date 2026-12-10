@@ -20,6 +20,8 @@ export class FakeMongoClient {
   static failNextConnects = 0;
   /** Atraso artificial do connect (ms) para testar concorrência. */
   static connectDelayMs = 0;
+  /** Atraso artificial do close (ms) para testar chamadas durante o fechamento. */
+  static closeDelayMs = 0;
 
   connectCalls = 0;
   closeCalls = 0;
@@ -36,6 +38,7 @@ export class FakeMongoClient {
     FakeMongoClient.instances = [];
     FakeMongoClient.failNextConnects = 0;
     FakeMongoClient.connectDelayMs = 0;
+    FakeMongoClient.closeDelayMs = 0;
   }
 
   static totals() {
@@ -62,6 +65,9 @@ export class FakeMongoClient {
 
   async close(): Promise<void> {
     this.closeCalls++;
+    if (FakeMongoClient.closeDelayMs > 0) {
+      await new Promise((r) => setTimeout(r, FakeMongoClient.closeDelayMs));
+    }
     this.connected = false;
   }
 
