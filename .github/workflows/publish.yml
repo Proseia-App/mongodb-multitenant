@@ -10,7 +10,7 @@ on:
 jobs:
   publish-test:
     if: github.ref_name == 'Test'
-    runs-on: self-hosted-test
+    runs-on: self-hosted-verdaccio
     permissions:
       contents: read
     steps:
@@ -45,7 +45,7 @@ jobs:
 
   publish-homolog:
     if: github.ref_name == 'Homolog'
-    runs-on: self-hosted-homolog
+    runs-on: self-hosted-verdaccio
     permissions:
       contents: read
     steps:
@@ -80,7 +80,7 @@ jobs:
 
   publish-prod:
     if: github.ref_name == 'Prod'
-    runs-on: self-hosted-prod
+    runs-on: self-hosted-verdaccio
     permissions:
       contents: read
     steps:
