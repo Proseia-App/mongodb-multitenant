@@ -1,9 +1,10 @@
 {
-  "name": "mongodb-multitenant",
-  "version": "1.0.0",
+  "name": "@proseia-app/mongodb-multitenant",
+  "version": "2.0.0",
   "scripts": {
     "test": "npx jest --runInBand --detectOpenHandles",
-    "build": "npx tsc"
+    "build": "npx tsc",
+    "prepublishOnly": "npm run build"
   },
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -13,18 +14,24 @@
   "dependencies": {
     "@nestjs/common": "^11.1.5",
     "@nestjs/core": "^11.1.5",
-    "dotenv": "^17.2.1",
     "mongodb": "^6.18.0"
   },
   "devDependencies": {
+    "@nestjs/testing": "^11.1.5",
     "@types/jest": "^30.0.0",
     "jest": "^30.0.5",
     "mongodb-memory-server": "^10.1.4",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.2",
     "ts-jest": "^29.4.0",
     "ts-node": "^10.9.2",
     "typescript": "^5.8.3"
   },
   "files": [
     "dist"
-  ]
+  ],
+  "publishConfig": {
+    "registry": "http://18.231.63.133:4873",
+    "access": "restricted"
+  }
 }
